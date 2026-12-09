@@ -1,0 +1,84 @@
+name: Build kuaiying image
+
+on:
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 上游没变也重新构建
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-kuaiying
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/kaixin88/kuaiying.git
+  IMAGE: ghcr.io/${{ github.repository_owner }}/kuaiying
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve upstream commit
+        id: up
+        run: |
+          set -euo pipefail
+          SHA=$(git ls-remote "$UPSTREAM" HEAD | cut -f1)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=${SHA:0:7}" >> "$GITHUB_OUTPUT"
+          echo "上游最新提交 $SHA"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check existing image
+        id: check
+        env:
+          FORCE: ${{ inputs.force }}
+          TAG: sha-${{ steps.up.outputs.short }}
+        run: |
+          set -euo pipefail
+          if [[ "$FORCE" != "true" ]] && docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "$TAG 已构建过，跳过"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: kaixin88/kuaiying
+          ref: ${{ steps.up.outputs.sha }}
+          persist-credentials: false
+
+      - if: steps.check.outputs.build == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - if: steps.check.outputs.build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:sha-${{ steps.up.outputs.short }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.up.outputs.sha }}
+            org.opencontainers.image.description=Unofficial build of kaixin88/kuaiying (MIT)
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
